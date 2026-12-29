@@ -12,7 +12,7 @@ from logging.handlers import QueueHandler, QueueListener
 from pathlib import Path
 from queue import Queue
 from threading import Lock
-from typing import Iterable, Literal, Any, Callable
+from typing import Iterable, Literal, Any, Callable, Sequence
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -35,6 +35,7 @@ def adresse_fichier(tuple_fichier):
     if tuple_fichier[0] != SENTINEL:
         return f"{tuple_fichier[0]}!{tuple_fichier[1]}"
     return str(tuple_fichier[1])
+
 TypeWorker = Literal["SHP", "QML"]
 @dataclass
 class ConfigurationFichierData:
@@ -51,8 +52,8 @@ class ConfigurationFichierData:
     archive : Path
     fichier : str
     type_fichier : str
-    id_fichier : int
     code_dep : str
+    id_fichier: int | None = None
 
 class WorkerLoging:
     """Journalise les événements des workers dans la console et pipeline.log.
@@ -479,31 +480,63 @@ class ManagerDb:
 ##### Partie téléchargement et insertion fichier#####
 
 def generer_url(code_dep : str | int):
+    """génère l'adresse à télécharger, ici le code du département à 3 chiffre
+    complété par des 0 (i.e l'Ain sera  001)"""
     radical = "https://infoterre.brgm.fr/telechargements/BDCharm50/GEO050K_HARM_???.zip"
     return radical.replace("???", f"{code_dep:0>3}")
 
 def telecharger_fichier(url, chemin: Path):
+    """Télécharge la cible d'une url dans le dossier chemin."""
     chemin.mkdir(parents=True, exist_ok=True)
-    return wget.download(url, out=str(chemin))
+    return wget.download(url, out=chemin.as_posix())
 
-def lecteur_zip(chemin):
-    test = zipfile.Path(chemin)
-    return {(t.stem,) for t in test.glob("GEO050K_HARM_*_S_*.*")}
+def lecteur_zip(chemin)->list[Path]:
+    """Parse l'archive zip à la recherche de"""
+    archive = zipfile.ZipFile(chemin)
+    #au final, je trouve plus simple de générer des objets Path depuis
+    # un zipfile.ZipeFile qu'avec un zipfile.Path.
+    shp_qml = [Path(a) for a in archive.namelist() if a.endswith((".shp",".qml"))]
+    return [fichier for fichier in shp_qml if fichier.full_match("GEO050K_HARM_*_S_*.*")]
 
-def inserer_fichiers(liste_fichier, manager_db: ManagerDb):
+def inserer_fichiers(liste_fichier : Sequence[str], manager_db: ManagerDb):
+    """Insère une séquence de nom de fichier dans la table s_fgeol.fichiers."""
     with manager_db.get_raw_conn() as conn:
         conn.autocommit = True
         curr = conn.cursor()
         curr.executemany(manager_db["insert_into_fichiers"], liste_fichier, returning=True)
         return [curr.fetchall()[0] for _ in curr.results()]
 
+def processus_insertion(liste_fichier : list[Path], manager_db: ManagerDb):
+    """Prépare les données avant d'insérer dans la table s_fgeol.fichiers le nom sans extension
+    des fichiers trouvé par la reconnaissance de motif.
+    la fonction retourne un dictionnaire nom : clé primaire nécessaire
+    à la création d'une ConfigurationFichierData."""
+    set_stem = {(fichier.stem,) for fichier in liste_fichier}
+    retour = inserer_fichiers(set_stem,manager_db)
+    return dict(retour)
 
-def processus_telechargement(url, chemin, manager_db):
-    adresse = telecharger_fichier(url, chemin)
-    set_stem = lecteur_zip(adresse)
-    inserer_fichiers(set_stem, manager_db)
-    return set_stem
+def creation_configuration_fichier_data(nom_archive,code_dep,
+                                        liste_fichier,
+                                        dict_retour_sql)->list[c]:
+    """À partir d'une liste de fichier créer les ConfigurationFichierData
+    possible avant de retourner le résultat du worker à l'Orchestrateur."""
+    retour = []
+    for fichier in liste_fichier:
+        literal_fichier = "SHP" if fichier.suffix == ".shp" else "QML"
+        retour.append(ConfigurationFichierData(archive = Path(nom_archive),
+                                               fichier = fichier.as_posix(),
+                                               code_dep = code_dep,
+                                               type_fichier = literal_fichier,
+                                               id_fichier = dict_retour_sql[fichier.stem]))
+    return retour
 
+def processus_telechargement(code_dep,chemin_repo,manager_db):
+    url = generer_url(code_dep)
+    adresse_archive = telecharger_fichier(url,chemin_repo)
+    liste_fichier = lecteur_zip(adresse_archive)
+    mapping_nom_id = processus_insertion(liste_fichier,manager_db)
+    return creation_configuration_fichier_data(adresse_archive,code_dep,
+                                                       liste_fichier,mapping_nom_id)
 
 ##### Partie transformation .shp #####
 def timer(func):
