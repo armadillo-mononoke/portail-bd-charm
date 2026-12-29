@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+# task tracking
+/TODO
+.cle_api
+*/brouillon.py
+/visu_qgis
+pipeline.log
+/logs
+/sql/dump_postgres.sql
+*.lo*
+*.idea
+data/*
+!data/conversion_iso_859_1_utf_8.json
+!data/table_conversion_iso_vers_utf_8.ods

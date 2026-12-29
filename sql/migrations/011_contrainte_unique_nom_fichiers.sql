@@ -1,0 +1,1 @@
+ALTER TABLE s_fgeol.fichiers ADD CONSTRAINT nom_unique UNIQUE(nom);

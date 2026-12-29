@@ -1,0 +1,37 @@
+[project]
+name = "portail-bd-charm"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "armadillo.mononoke", email = "armadillo.mononoke@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.168.3",
+    "geoalchemy2>=0.21.0",
+    "geopandas>=1.2.1",
+    "lxml>=6.2.1",
+    "odfpy>=1.4.1",
+    "psycopg>=3.3.10",
+    "shapely>=2.2.0",
+    "sqlalchemy>=2.1.10",
+    "wget>=3.2",
+]
+
+[project.scripts]
+portail-bd-charm = "portail_bd_charm:main"
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"

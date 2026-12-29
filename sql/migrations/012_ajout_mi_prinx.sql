@@ -1,0 +1,2 @@
+ALTER TABLE s_fgeol.formations
+ADD COLUMN "MI_PRINX" INTEGER;
