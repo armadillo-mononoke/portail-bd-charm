@@ -517,7 +517,7 @@ def processus_insertion(liste_fichier : list[Path], manager_db: ManagerDb):
 
 def creation_configuration_fichier_data(nom_archive,code_dep,
                                         liste_fichier,
-                                        dict_retour_sql)->list[c]:
+                                        dict_retour_sql)->list[ConfigurationFichierData]:
     """À partir d'une liste de fichier créer les ConfigurationFichierData
     possible avant de retourner le résultat du worker à l'Orchestrateur."""
     retour = []
