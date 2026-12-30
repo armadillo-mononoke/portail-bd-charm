@@ -53,7 +53,7 @@ class ConfigurationFichierData:
     fichier : str
     type_fichier : str
     code_dep : str
-    id_fichier: int | None = None
+    id_fichier: int
 
 class WorkerLoging:
     """Journalise les événements des workers dans la console et pipeline.log.
@@ -165,6 +165,13 @@ class OrchestrateurEntree:
             raise ValueError("Les nombres de workers SHP et QML doivent être supérieurs ou égaux à 1")
         self.nombre_workers_shp = nombre_workers_shp
         self.nombre_workers_qml = nombre_workers_qml
+        self.pool_shp = ThreadPoolExecutor(
+            max_workers=nombre_workers_shp
+        )
+
+        self.pool_qml = ThreadPoolExecutor(
+            max_workers=nombre_workers_qml
+        )
         self.debug_mode = debug_mode
         self.definir_debug_mode()
         self.chapitrage = {}
@@ -172,8 +179,6 @@ class OrchestrateurEntree:
         chemin_conversion = Path(__file__).parents[2] / "data" / "conversion_iso_859_1_utf_8.json"
         with chemin_conversion.open(encoding="utf-8") as f:
             self.data_conversion = {k: v.encode().decode("unicode_escape") for k, v in json.load(f).items()}
-
-        self._process_en_cours = 0
         self._verrou_process = Lock()
 
     def definir_debug_mode(self):
@@ -204,119 +209,6 @@ class OrchestrateurEntree:
                 self.chapitrage["075_077_078_091_092_093_094_095"] = StatutProcess.ATTENTE
             else:
                 continue
-
-    @staticmethod
-    def _code_fichier_worker(worker, code_fichier):
-        if isinstance(code_fichier, dict):
-            nom = Path(str(worker.tuple_fichier[1])).stem
-            return code_fichier[nom]
-        return code_fichier
-
-    def push_worker_shp(
-            self,
-            pool,
-            worker: "WorkerSHP",
-            workers_en_cours,
-            manager_db,
-            code_dep,
-            code_fichier,
-    ):
-        """Soumet un worker SHP, en respectant la limite de workers actifs."""
-        while len(workers_en_cours) >= self.nombre_workers_shp:
-            termines, _ = wait(workers_en_cours, return_when=FIRST_COMPLETED)
-            for termine in termines:
-                termine.result()
-                workers_en_cours.remove(termine)
-
-        workers_en_cours.add(
-            pool.submit(
-                worker.executer,
-                manager_db,
-                code_dep,
-                self._code_fichier_worker(worker, code_fichier),
-            )
-        )
-        return workers_en_cours
-
-    def lancer_workers_shp(
-            self, workers: Iterable["WorkerSHP"], manager_db, code_dep, code_fichier
-    ):
-        """Exécute les workers SHP selon la limite propre à ce type."""
-        with ThreadPoolExecutor(max_workers=self.nombre_workers_shp) as pool:
-            workers_en_cours = set()
-            for worker in workers:
-                code_fichier_worker = (
-                    code_fichier.get(Path(str(worker.tuple_fichier[1])).stem)
-                    if isinstance(code_fichier, dict)
-                    else code_fichier
-                )
-                self.push_worker_shp(
-                    pool,
-                    worker,
-                    workers_en_cours,
-                    manager_db,
-                    code_dep,
-                    code_fichier_worker,
-                )
-
-            while workers_en_cours:
-                termines, _ = wait(workers_en_cours, return_when=FIRST_COMPLETED)
-                for termine in termines:
-                    termine.result()
-                    workers_en_cours.remove(termine)
-
-    def push_worker_qml(
-            self,
-            pool,
-            worker: "WorkerQML",
-            workers_en_cours,
-            manager_db,
-            code_dep,
-            code_fichier,
-    ):
-        """Soumet un worker QML, en respectant la limite de workers actifs."""
-        while len(workers_en_cours) >= self.nombre_workers_qml:
-            termines, _ = wait(workers_en_cours, return_when=FIRST_COMPLETED)
-            for termine in termines:
-                termine.result()
-                workers_en_cours.remove(termine)
-
-        workers_en_cours.add(
-            pool.submit(
-                worker.executer,
-                manager_db,
-                code_dep,
-                self._code_fichier_worker(worker, code_fichier),
-            )
-        )
-        return workers_en_cours
-
-    def lancer_workers_qml(
-            self, workers: Iterable["WorkerQML"], manager_db, code_dep, code_fichier
-    ):
-        """Exécute les workers QML selon la limite propre à ce type."""
-        with ThreadPoolExecutor(max_workers=self.nombre_workers_qml) as pool:
-            workers_en_cours = set()
-            for worker in workers:
-                code_fichier_worker = (
-                    code_fichier.get(Path(str(worker.tuple_fichier[1])).stem)
-                    if isinstance(code_fichier, dict)
-                    else code_fichier
-                )
-                self.push_worker_qml(
-                    pool,
-                    worker,
-                    workers_en_cours,
-                    manager_db,
-                    code_dep,
-                    code_fichier_worker,
-                )
-
-            while workers_en_cours:
-                termines, _ = wait(workers_en_cours, return_when=FIRST_COMPLETED)
-                for termine in termines:
-                    termine.result()
-                    workers_en_cours.remove(termine)
 
     def parse_dossier(self, dossier):
         """Pour les test l'Orchestrateur doit parser le dossier
@@ -374,6 +266,7 @@ class WorkerTraitement(ABC):
 
 
 class WorkerTraitementAgnostique:
+    """TODO passer un ConfigurationFichierData dans le init et dans fonction"""
 
     def __init__(self, tuple_fichier, type_worker : TypeWorker,
                  table_conversion : dict,fonction: Callable[..., Any]):
@@ -644,9 +537,16 @@ def insertion_formations(gdf: gpd.GeoDataFrame, manager_db: ManagerDb):
 
 
 
-def traitements_shp(tuple_fichier, remplacement, manager_db, code_dep, code_fichier):
-    adresse = adresse_fichier(tuple_fichier)
-    donnees_brut = lecteur_shp(adresse, code_dep, code_fichier)
+def traitements_shp(configuration_fichier : ConfigurationFichierData,
+                    remplacement, manager_db):
+    #logique pour différentier le test de l'exécution standard
+    if configuration_fichier.archive.suffix == ".zip":
+        # formalisme pour lire un fichier dans une archive zip avec GeoDataFrame.read_file
+        adresse = configuration_fichier.archive.as_posix()+"!"+configuration_fichier.fichier
+    elif configuration_fichier.archive.is_dir():
+        adresse = configuration_fichier.archive.joinpath(configuration_fichier.fichier)
+    donnees_brut = lecteur_shp(adresse, configuration_fichier.code_dep,
+                               configuration_fichier.id_fichier)
     WorkerLoging.longueur_geodataframe(adresse, len(donnees_brut))
     donnees_identifiees = creation_id_descr_temporaire(donnees_brut)
     formations, conversion = split_shp(donnees_identifiees)
@@ -700,17 +600,15 @@ def inserer_qml(qml_bytes: bytes, manager_db: ManagerDb, code_dep, id_fichier):
         raw_conn.commit()
 
 
-def traitements_qml(tuple_fichier, remplacement, manager_db,
-    code_dep, code_fichier):
-    if tuple_fichier[0] != SENTINEL:
-        fichier_zip, fichier_qml = tuple_fichier
-        etree_brut = lecture_qml_from_zip(fichier_zip, fichier_qml)
-    else:
-        _, fichier_qml = tuple_fichier
-        etree_brut = lecture_qml_from_qml(fichier_qml)
-
+def traitements_qml(configuration_fichier : ConfigurationFichierData, remplacement, manager_db):
+    #logique pour différentier le test de l'exécution standard
+    if configuration_fichier.archive.suffix == ".zip":
+        # formalisme pour lire un fichier dans une archive zip avec GeoDataFrame.read_file
+        etree_brut = lecture_qml_from_zip(configuration_fichier.archive, configuration_fichier.fichier)
+    elif configuration_fichier.archive.is_dir():
+        etree_brut = lecture_qml_from_qml(configuration_fichier.fichier)
     byte_qml = modification_qml(etree_brut, remplacement)
-    inserer_qml(byte_qml, manager_db, code_dep, code_fichier)
+    inserer_qml(byte_qml, manager_db, configuration_fichier.code_dep, configuration_fichier.id_fichier)
 
 def traitements_qml_debug(tuple_fichier, remplacement, manager_db,
     code_dep, code_fichier):
