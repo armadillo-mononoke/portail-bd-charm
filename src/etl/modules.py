@@ -266,12 +266,13 @@ class WorkerTraitement(ABC):
 
 
 class WorkerTraitementAgnostique:
-    """TODO passer un ConfigurationFichierData dans le init et dans fonction"""
+    """Classe définissant les workers pour le traitements des données
+    n'embarque comme logique métier que la fonction de remplacement,
+    pour pouvoir s'en servir comme d'une fonction lambda."""
 
-    def __init__(self, tuple_fichier, type_worker : TypeWorker,
+    def __init__(self, configuration_fichier : ConfigurationFichierData,
                  table_conversion : dict,fonction: Callable[..., Any]):
-        self.tuple_fichier = tuple_fichier
-        self.type_worker = type_worker
+        self.configuration_fichier = configuration_fichier
         self.table_conversion = table_conversion
         self.fonction = fonction
 
@@ -282,18 +283,20 @@ class WorkerTraitementAgnostique:
             return "".join(self.table_conversion.get(caractere, caractere) for caractere in notation)
         return notation
 
-    def executer(self, *args, **kwargs):
-        adresse = adresse_fichier(self.tuple_fichier)
-        WorkerLoging.debut(self.type_worker, adresse)
+    def executer(self,manager_db, *args, **kwargs):
+        type_worker = self.configuration_fichier.type_fichier
+        adresse = self.configuration_fichier.fichier
+        WorkerLoging.debut(type_worker, adresse)
         try:
             return self.fonction(
-                self.tuple_fichier,
+                self.configuration_fichier,
                 self.remplacement,
+                manager_db,
                 *args,
                 **kwargs
             )
         finally:
-            WorkerLoging.fin(self.type_worker, adresse)
+            WorkerLoging.fin(type_worker, adresse)
 
 class WorkerSHP(WorkerTraitement):
     """Worker dédié à l'import d'un shapefile."""
