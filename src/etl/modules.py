@@ -276,6 +276,10 @@ class WorkerTraitementAgnostique:
         self.table_conversion = table_conversion
         self.fonction = fonction
 
+    @property
+    def type_worker(self):
+        return self.configuration_fichier.type_fichier
+
     def remplacement(self, notation):
         if pd.isna(notation):
             return notation
