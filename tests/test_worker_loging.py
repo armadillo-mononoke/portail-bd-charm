@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 
 import etl.modules as modules
-from etl.modules import WorkerLoging
+from etl.logging import WorkerLoging
 
 DOSSIER_LOGS = Path(modules.__file__).parents[2] / "logs"
 

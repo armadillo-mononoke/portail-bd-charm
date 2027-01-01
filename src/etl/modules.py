@@ -1,29 +1,25 @@
+from __future__ import annotations
+
 import os
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from enum import StrEnum, auto
-import atexit
-from datetime import datetime
 import json
-import logging
 from functools import wraps
-from logging.handlers import QueueHandler, QueueListener
 from pathlib import Path
-from queue import Queue
 from threading import Lock
-from typing import Iterable, Literal, Any, Callable, Sequence
+from typing import Any, Callable, Sequence
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import psycopg
-from psycopg import sql, Connection
-from psycopg.rows import dict_row
+from psycopg import sql
 from lxml import etree
-import uuid
 import wget
-from sqlalchemy import create_engine, Engine, StaticPool
 import zipfile
+
+from etl.constantes import ConfigurationFichierData
+from etl.manager_db import ManagerDb
+from etl.worker_logging import WorkerLoging
 
 NOMBRE_WORKERS_SHP = 4
 NOMBRE_WORKERS_QML = 2
@@ -36,117 +32,6 @@ def adresse_fichier(tuple_fichier):
         return f"{tuple_fichier[0]}!{tuple_fichier[1]}"
     return str(tuple_fichier[1])
 
-TypeWorker = Literal["SHP", "QML"]
-@dataclass
-class ConfigurationFichierData:
-    """Formalisme des données généré à la fin d'un téléchargement
-    archive : selon si on est en test ou en production et soit une archive ZIP,
-     soit un dossier simple
-    fichier : l'adresse interne à l'archive du dossier
-    type_fichier : équivalent à l'extension en majuscule pour la compatibilité
-    avec WorkerTraitement
-    id_fichier : l'id dans la table fichier.
-    code_dep : comme son nom l'indique le code du département en chaîne de
-    caractère INSEE ou si département regroupé en un fichier une liste de numéro
-    séparé par des underscores. (exemple 059_062)"""
-    archive : Path
-    fichier : str
-    type_fichier : str
-    code_dep : str
-    id_fichier: int
-
-class WorkerLoging:
-    """Journalise les événements des workers dans la console et pipeline.log.
-
-    En mode test (PIPELINE_TEST_MODE=1), aucun log n'est émis : les messages
-    sont avalés par un NullHandler et aucun fichier n'est créé.
-    """
-
-    _logger = logging.getLogger("pipeline")
-    _initialization_lock = Lock()
-    _initialized = False
-    _listener = None
-
-    @classmethod
-    def _get_logger(cls):
-        if not cls._initialized:
-            with cls._initialization_lock:
-                if not cls._initialized:
-                    if cls.get_test_mode():
-                        # Pendant les tests, aucun log n'est écrit en fichier :
-                        # les messages sont avalés par un NullHandler et aucun
-                        # QueueListener n'est démarré.
-                        cls._logger.addHandler(logging.NullHandler())
-                        cls._logger.setLevel(logging.INFO)
-                        cls._logger.propagate = False
-                        cls._initialized = True
-                    else:
-                        formatter = logging.Formatter(
-                            "%(asctime)s - %(message)s",
-                            datefmt="%H:%M:%S",
-                        )
-                        root_logs = Path(__file__).parents[2] / "logs"
-                        root_logs.mkdir(exist_ok=True)
-                        horodatage = datetime.now().strftime("%d_%m_%Y_%H_%M_%S")
-                        file_handler = logging.FileHandler(
-                            root_logs / f"pipeline_{horodatage}.log",
-                            encoding="utf-8",
-                        )
-                        handlers = [file_handler]
-                        if not cls.get_debug_mode():
-                            handlers.append(logging.StreamHandler())
-                        for handler in handlers:
-                            handler.setFormatter(formatter)
-                        cls._listener = QueueListener(
-                            Queue(), *handlers, respect_handler_level=True
-                        )
-                        cls._listener.start()
-                        cls._logger.addHandler(QueueHandler(cls._listener.queue))
-                        cls._logger.setLevel(logging.INFO)
-                        cls._logger.propagate = False
-                        atexit.register(cls._listener.stop)
-                        cls._initialized = True
-        return cls._logger
-
-    @classmethod
-    def debut(cls, type_worker, adresse):
-        cls._get_logger().info(
-            "Début du worker %s pour %s", type_worker, adresse
-        )
-
-    @classmethod
-    def fin(cls, type_worker, adresse):
-        cls._get_logger().info(
-            "Fin du worker %s pour %s", type_worker, adresse
-        )
-
-    @classmethod
-    def longueur_geodataframe(cls, adresse, longueur):
-        cls._get_logger().info(
-            "Worker SHP pour %s : %s entités dans le GeoDataFrame",
-            adresse,
-            longueur,
-        )
-
-    @classmethod
-    def entites_inserees(cls, adresse, nombre):
-        cls._get_logger().info(
-            "Worker SHP pour %s : %s entités insérées dans formations",
-            adresse,
-            nombre,
-        )
-
-    @classmethod
-    def get_debug_mode(cls):
-        return os.getenv("PIPELINE_DEBUG_MODE", "0").strip() == "1"
-
-    @classmethod
-    def get_test_mode(cls):
-        """Indique si les workers tournent dans les tests.
-
-        Dans ce mode, aucun log n'est émis, ni en fichier ni en console.
-        """
-        return os.getenv("PIPELINE_TEST_MODE", "0").strip() == "1"
 
 class StatutProcess(StrEnum):
     ATTENTE = auto()
@@ -157,7 +42,7 @@ class StatutProcess(StrEnum):
     QML_TERMINE = auto()
     TERMINEE = auto()
 
-class OrchestrateurEntree:
+class ManagerTraitement:
     def __init__(self, nombre_workers_shp,
                  nombre_workers_qml,
                  debug_mode : bool | None = None):
@@ -191,10 +76,6 @@ class OrchestrateurEntree:
             os.environ["PIPELINE_DEBUG_MODE"] = "0"
         else:
             os.environ["PIPELINE_DEBUG_MODE"] = "1"
-
-    def generer_url(self, code_dep):
-        radical = "https://infoterre.brgm.fr/telechargements/BDCharm50/GEO050K_HARM_???.zip"
-        return radical.replace("???", code_dep)
 
     def remplissage_chapitrage(self):
         """Création du mapping des codes départementaux"""
@@ -244,6 +125,38 @@ class OrchestrateurEntree:
                 retour.append(temp)
         return retour
 
+    def get_worker_from_conf(self,configuration : ConfigurationFichierData):
+        if configuration.type_fichier == "SHP":
+            fonction = traitements_shp
+        elif configuration.type_fichier == "QML":
+            fonction : Callable = traitements_qml
+        else:
+            raise ValueError(
+                f"Type de worker inconnu : {configuration.type_fichier}"
+            )
+        return WorkerTraitementAgnostique(configuration,self.data_conversion.copy(),fonction)
+
+    def get_worker_from_liste_conf(self,liste_conf : list[ConfigurationFichierData])->list[WorkerTraitementAgnostique]:
+        retour = []
+        for configuration in liste_conf:
+            retour.append(self.get_worker_from_conf(configuration))
+        return retour
+
+    def soumettre_worker(self, worker, *args, **kwargs):
+        pools = {
+            "SHP": self.pool_shp,
+            "QML": self.pool_qml,
+        }
+
+        try:
+            pool = pools[worker.type_worker]
+        except KeyError:
+            raise ValueError(
+                f"Type de worker inconnu : {worker.type_worker}"
+            )
+
+        return pool.submit(worker.executer, *args, **kwargs)
+
 
 class WorkerTraitement(ABC):
     """Base des workers qui convertissent les notations d'un traitement."""
@@ -271,7 +184,7 @@ class WorkerTraitementAgnostique:
     pour pouvoir s'en servir comme d'une fonction lambda."""
 
     def __init__(self, configuration_fichier : ConfigurationFichierData,
-                 table_conversion : dict,fonction: Callable[..., Any]):
+                 table_conversion : dict, fonction: Callable[..., Any]):
         self.configuration_fichier = configuration_fichier
         self.table_conversion = table_conversion
         self.fonction = fonction
@@ -354,28 +267,6 @@ class WorkerQML(WorkerTraitement):
         finally:
             WorkerLoging.fin("QML", adresse)
 
-class ManagerDb:
-    def __init__(self,dsn_psycopg = "service=bd_charm_ecriture",
-                 url_sqlalchemy = "postgresql+psycopg:///?service=bd_charm_ecriture"):
-        self.dossier = Path(__file__).parents[2] / "sql" / "requête"
-        self.dsn_psycopg: str = dsn_psycopg
-        self.url_sqlalchemy: str = url_sqlalchemy
-        self.engine = None
-        self.requetes = {
-            fichier.stem: fichier.read_text(encoding="utf-8")
-            for fichier in self.dossier.glob("*.sql")
-        }
-
-    def __getitem__(self, item):
-        return self.requetes[item]
-
-    def get_engine(self):
-        if self.engine is None:
-            self.engine = create_engine(self.url_sqlalchemy)
-        return self.engine
-
-    def get_raw_conn(self):
-        return psycopg.connect(self.dsn_psycopg)
 
 ##### Partie téléchargement et insertion fichier#####
 
@@ -398,7 +289,22 @@ def lecteur_zip(chemin)->list[Path]:
     shp_qml = [Path(a) for a in archive.namelist() if a.endswith((".shp",".qml"))]
     return [fichier for fichier in shp_qml if fichier.full_match("GEO050K_HARM_*_S_*.*")]
 
-def inserer_fichiers(liste_fichier : Sequence[str], manager_db: ManagerDb):
+def lecture_dossier(chemin)->dict[Path, list[Path]]:
+    """Pour les tests le programme doit parser un dossier avec des archives zipé et non zipé
+    le but ici est de fournir un objet donnant l'archive et une liste de fichier à traiter."""
+    chemin = Path(chemin)
+    matchs = {}
+    for enfant in chemin.iterdir():
+        if enfant.is_file() and enfant.suffix == ".zip":
+            matchs[enfant] = lecteur_zip(enfant)
+        elif enfant.is_dir():
+            temp = [polygone for polygone in enfant.glob("GEO050K_HARM_*_S_*.*")
+                               if polygone.suffix in {".shp",".qml"}]
+            if temp:
+                matchs[enfant] = temp
+    return matchs
+
+def _inserer_fichiers(liste_fichier : Sequence[str], manager_db: ManagerDb):
     """Insère une séquence de nom de fichier dans la table s_fgeol.fichiers."""
     with manager_db.get_raw_conn() as conn:
         conn.autocommit = True
@@ -412,7 +318,7 @@ def processus_insertion(liste_fichier : list[Path], manager_db: ManagerDb):
     la fonction retourne un dictionnaire nom : clé primaire nécessaire
     à la création d'une ConfigurationFichierData."""
     set_stem = {(fichier.stem,) for fichier in liste_fichier}
-    retour = inserer_fichiers(set_stem,manager_db)
+    retour = _inserer_fichiers(set_stem, manager_db)
     return dict(retour)
 
 def creation_configuration_fichier_data(nom_archive,code_dep,
@@ -430,13 +336,23 @@ def creation_configuration_fichier_data(nom_archive,code_dep,
                                                id_fichier = dict_retour_sql[fichier.stem]))
     return retour
 
-def processus_telechargement(code_dep,chemin_repo,manager_db):
+def processus_telechargement(dossier, manager_db, code_dep):
+    """Fonction maîtresse pour le téléchargement d'une archive en production"""
     url = generer_url(code_dep)
-    adresse_archive = telecharger_fichier(url,chemin_repo)
+    adresse_archive = telecharger_fichier(url, dossier)
     liste_fichier = lecteur_zip(adresse_archive)
     mapping_nom_id = processus_insertion(liste_fichier,manager_db)
     return creation_configuration_fichier_data(adresse_archive,code_dep,
                                                        liste_fichier,mapping_nom_id)
+def processus_test(dossier, manager_db):
+    retour = []
+    dict_archive_fichier = lecture_dossier(dossier)
+    for archive, liste_fichiers in dict_archive_fichier.items():
+        dict_id_sql = processus_insertion(liste_fichiers,manager_db)
+        code_dep = liste_fichiers[0].name.removeprefix("GEO050K_HARM_0")[:2]
+        retour.extend(creation_configuration_fichier_data(archive,code_dep,
+                                                          liste_fichiers,dict_id_sql))
+    return retour
 
 ##### Partie transformation .shp #####
 def timer(func):
@@ -507,13 +423,13 @@ def modification_descr(df, remplacement):
     df["NOTATION"] = df["NOTATION"].apply(remplacement)
     return df
 
-def get_sequence_id_descr(manager_db: ManagerDb,df):
+def get_sequence_id_descr(manager_db: ManagerDb, df):
     """À partir d'un DataFrame, demande une séquence de n éléments
      correspondant au n prochaine valeurs générée pour le champ id_description."""
 
-    raw_conn = manager_db.get_raw_conn()
-    curseur = raw_conn.execute(manager_db["select_sequence_id_description"],(len(df),))
-    return [row[0] for row in curseur.fetchall()]
+    with manager_db.get_raw_conn() as raw_conn:
+        curseur = raw_conn.execute(manager_db["select_sequence_id_description"],(len(df),))
+        return [row[0] for row in curseur.fetchall()]
 
 def insertion_descr(manager_db: ManagerDb, df : pd.DataFrame)->pd.DataFrame:
     """Insère les données de descriptions des formations en deux temps,

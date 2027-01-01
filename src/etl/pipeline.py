@@ -6,18 +6,19 @@ from sql.migrations.migration import run_migrations
 from etl.modules import (
     NOMBRE_WORKERS_QML,
     NOMBRE_WORKERS_SHP,
-    OrchestrateurEntree,
-    ManagerDb,
+    ManagerTraitement,
     WorkerQML,
     WorkerSHP,
-    inserer_fichiers,
+    _inserer_fichiers,
     traitement_shp_debug,
     traitements_qml_debug
 )
+from etl.manager_db import ManagerDb
+
 DOSSIER_A_TRAITER: Path = Path(__file__).parents[2] / "data"
 
 def main():
-    orchestrateur_entree = OrchestrateurEntree(
+    orchestrateur_entree = ManagerTraitement(
         NOMBRE_WORKERS_SHP,
         NOMBRE_WORKERS_QML,
         debug_mode=True,
@@ -37,7 +38,7 @@ def main():
             Path(str(tuple_fichier[1])).stem
             for tuple_fichier in fichiers
         }
-        lignes_fichiers = inserer_fichiers(
+        lignes_fichiers = _inserer_fichiers(
             {(nom,) for nom in noms_base}, manager_db
         )
         identifiants_fichiers = {

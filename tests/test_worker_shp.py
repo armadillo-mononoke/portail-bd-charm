@@ -4,7 +4,7 @@ from threading import Lock
 from time import sleep
 
 import etl.modules as modules
-from etl.modules import OrchestrateurEntree, WorkerSHP
+from etl.modules import ManagerTraitement, WorkerSHP
 
 
 def test_worker_shp_applique_sa_table_de_conversion(monkeypatch):
@@ -32,7 +32,7 @@ def test_worker_shp_applique_sa_table_de_conversion(monkeypatch):
 
 
 def test_orchestrateur_ne_depasse_pas_le_nombre_de_workers(monkeypatch):
-    orchestrateur = OrchestrateurEntree.__new__(OrchestrateurEntree)
+    orchestrateur = ManagerTraitement.__new__(ManagerTraitement)
     orchestrateur.nombre_workers_shp = 2
     verrou = Lock()
     actifs = 0

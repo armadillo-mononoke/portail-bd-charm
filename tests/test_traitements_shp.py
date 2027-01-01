@@ -7,8 +7,8 @@ import psycopg
 import pytest
 
 import etl.modules as modules
-from etl.modules import ManagerDb, remplacement_test, traitements_shp
-
+from etl.modules import remplacement_test, traitements_shp
+from etl.manager_db import ManagerDb
 
 ARCHIVE_ZIP = Path(r"A:\portail_bd_charm\data\GEO050K_HARM_090.zip")
 FICHIER_SHP = "GEO050K_HARM_090_S_FGEOL_2154.shp"

@@ -1,9 +1,10 @@
 """teste si la fonction de création de OrchestrateurEntree.chapitrage
 couvre bien tous les fichiers, en comparant à
 une copie de https://data.cquest.org/brgm/bd_charm_50/2019/
-(sans la première ligne qui correspond au readme"""
+(sans la première ligne qui correspond au README."""
 import re
 from etl.modules import remplissage_chapitrage_test
+from etl.manager_telechargement import ManagerTelechargement
 COMPARAISON = r"A:\portail_bd_charm\data\table_fichiers.txt"
 with open(COMPARAISON) as f:
     brut = [l.strip("\n") for l in f.readlines() if l.strip("\n")]
@@ -18,17 +19,9 @@ with open(COMPARAISON) as f:
         else:
             code = code.removeprefix("GEO050K_HARM_")
         ensemble.add(code)
-test = remplissage_chapitrage_test()
+foo = ManagerTelechargement(5)
+assert set(foo.liste_ids) == ensemble
 
-try:
-    assert test.keys() == ensemble
-except AssertionError as e:
-    for cle in test.keys():
-        if cle not in ensemble:
-            print(f"{cle} pas dans ensemble")
-    if ensemble - test.keys():
-        print(f"le dictionnaire ne couvre pas ces clés : {ensemble-test.keys()}")
-    raise e
 
 
 
